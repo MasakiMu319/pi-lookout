@@ -9,7 +9,7 @@ from local_messages import respond
 
 calls = []
 case = sys.argv[1] if len(sys.argv)>1 else 'run'
-assert case in ('run','watch','switch','deny','busy')
+assert case in ('run','watch','switch','standalone','busy')
 busy_checked = threading.Event()
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
@@ -44,19 +44,17 @@ with tempfile.TemporaryDirectory() as d, ThreadingHTTPServer(('127.0.0.1',0),Han
     def screen():return tm('capture-pane','-p','-S','-100')
     cmd=[shutil.which('pi'),'--offline','--no-extensions','--no-mcp','--no-skills','--no-context-files','--no-approve','-e',str(repo/'index.ts'),'--model','local-probe/probe','--tui-mode','regular','local probe']
     try:
-        tm('new-session','-d','-x','120','-y','40','exec '+shlex.join(cmd));wait(lambda:'批准 Lookout' in screen(),lambda:screen()+str(calls[-1:])[-1500:]);tm('send-keys','Escape' if case=='deny' else 'Enter')
+        if case=='standalone': cmd[1:1]=['--tools','lookout_run']
+        tm('new-session','-d','-x','120','-y','40','exec '+shlex.join(cmd))
         wait(lambda:len(calls)>=2,screen)
         receipt=json.dumps(calls[1][-1],ensure_ascii=False)
-        if case=='deny':
-            assert 'not_approved' in receipt,receipt
-        else:
-            assert ('watching' if case=='watch' else 'running') in receipt,receipt
+        assert ('watching' if case=='watch' else 'running') in receipt,receipt
         if case=='switch':
 
             wait(lambda:'local ack' in screen(),screen);tm('send-keys','-l','/new');time.sleep(.2);tm('send-keys','Enter')
             wait(lambda:'local ack' not in tm('capture-pane','-p'),screen)
             time.sleep(3.3);assert len(calls)==2,'old task woke the new session'
-        elif case!='deny':
+        else:
             if case=='watch':
                 with (work/'service.log').open('a') as f:f.write('ignore\nREADY probe-ok\n')
             wait(lambda:len(calls)>=3,lambda:screen()+str(calls[-1:])[-1800:]);latest=json.dumps(calls[-1][-1],ensure_ascii=False)

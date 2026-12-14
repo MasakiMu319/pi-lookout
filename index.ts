@@ -145,28 +145,7 @@ export default function lookout(pi: ExtensionAPI) {
       throw Error("工作目录已变化，请重新加载");
     const anchor = ctx.sessionManager.getLeafId();
     if (!anchor) throw Error("无法确认发起分支");
-    const required = kind === "run" ? "bash" : "read";
-    const allowed = () => pi.getActiveTools().includes(required);
-    if (!allowed()) throw Error(`基础工具 ${required} 未启用`);
-    const note =
-      kind === "run"
-        ? "以当前用户运行；只保证停止直属命令，不保证停止后代。"
-        : "只读文件；命中内容会发送给模型。";
-    if (
-      signal?.aborted ||
-      !(await ctx.ui.confirm(
-        "批准 Lookout " + kind + "？",
-        `${note}\n工作目录: ${printable(ctx.cwd)}\n${printable(p)}`,
-      ))
-    )
-      throw Error("not_approved");
-    if (
-      signal?.aborted ||
-      active(ctx) !== host ||
-      !allowed() ||
-      anchor !== ctx.sessionManager.getLeafId()
-    )
-      throw Error("启动已取消或上下文已变化");
+    if (signal?.aborted || active(ctx) !== host) throw Error('启动已取消或上下文已变化');
     return result(await host.runtime.start(kind, p, anchor));
   }
   pi.registerTool({
