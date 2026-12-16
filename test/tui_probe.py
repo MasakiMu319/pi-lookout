@@ -58,7 +58,7 @@ with tempfile.TemporaryDirectory() as d, ThreadingHTTPServer(('127.0.0.1',0),Han
             if case=='watch':
                 with (work/'service.log').open('a') as f:f.write('ignore\nREADY probe-ok\n')
             wait(lambda:len(calls)>=3,lambda:screen()+str(calls[-1:])[-1800:]);latest=json.dumps(calls[-1][-1],ensure_ascii=False)
-            assert 'probe-ok' in latest and '自动任务事件' in latest and 'historical' not in latest,latest
+            assert 'probe-ok' in latest and '[Lookout]' in latest and 'historical' not in latest,latest
         if case=='busy': assert busy_checked.is_set(), 'unexpected model request during active turn'
         print('PASS: real Pi TUI:',case)
     finally: tm('kill-server');server.shutdown()

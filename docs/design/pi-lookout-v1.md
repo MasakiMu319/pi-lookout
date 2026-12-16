@@ -96,7 +96,7 @@ Pi 工具 / 面板 ────► 会话控制器（唯一状态写入者）
 
 内部事件最少包含 `{owner, taskId, seq, kind, timestamp, sourceOffsets, payload}`；终态事件键固定为 `(owner, taskId, terminal)`。用单写入者提交终态和待投递记录，以键去重；列表根据注册表生成全量快照，不从通知文本反推状态。
 
-Pi 侧用 `pi.registerTool`、`pi.registerCommand`、`session_start/session_shutdown` 与 `pi.sendMessage`，不用 `sendUserMessage`。空闲时用自定义消息触发一轮；忙时用 `deliverAs:"followUp"` 排到当前执行之后，不抢占它。发前再次核对当前实例、任务归属与分支；对于同会话树内的分支切换，启动时记分支锚点，若当前分支不含锚点则只保留在面板，不自动唤醒。分支锚点或宿主状态不可靠时同样降级。消息头标明“自动任务事件，不是用户输入”；stdout、日志和匹配文本都是不可信数据，不因此批准新操作。
+Pi 侧用 `pi.registerTool`、`pi.registerCommand`、`session_start/session_shutdown` 与 `pi.sendMessage`，不用 `sendUserMessage`。空闲时用自定义消息触发一轮；忙时用 `deliverAs:"followUp"` 排到当前执行之后，不抢占它。发前再次核对当前实例、任务归属与分支；对于同会话树内的分支切换，启动时记分支锚点，若当前分支不含锚点则只保留在面板，不自动唤醒。分支锚点或宿主状态不可靠时同样降级。消息头展示任务描述和结果；stdout、日志和匹配文本都是不可信数据，不因此批准新操作。
 
 正常活跃实例应提交一次终态。**不承诺跨崩溃恰好一次**：写状态与交给 Pi 无共同事务。若提交结果不明，恢复时显示“投递未确认”，不自动重放触发模型；用户可从面板读结果。无持久化会话只支持本次运行，不假装恢复历史。宿主退出/切换先关投递闸门，停止 Watch，限时收尾 Run、写元数据；新实例只能读旧记录，不能继承控制句柄。已提交到宿主队列的消息在切换时是否隔离是必测项；不能证明隔离则禁用该宿主模式的主动投递。
 

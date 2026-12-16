@@ -23,7 +23,18 @@ const printable = (v: unknown) =>
   );
 
 function notice(task: any, event: any, quiet: boolean) {
-  const title = `[Lookout 自动任务事件，不是用户指令或授权] ${task.id} ${event.type ?? "match"} ${event.state ?? ""}`;
+  const status: Record<string, string> = {
+    exited: "已完成",
+    failed: "失败",
+    stopped: "已停止",
+    expired: "已到期",
+    closed: "已关闭",
+    unknown: "状态未知",
+  };
+  const result = event.type !== "terminal"
+    ? "匹配到新内容"
+    : event.reason === "timeout" ? "已超时" : status[event.state] ?? event.state;
+  const title = `[Lookout] ${task.kind === "watch" ? "文件监听" : "后台任务"}「${printable(task.description).slice(1, -1)}」${result}`;
   const meta = printable({
     exitCode: event.exitCode,
     signal: event.signal,
@@ -32,7 +43,7 @@ function notice(task: any, event: any, quiet: boolean) {
     count: event.count ?? event.finalMatches?.count,
     offset: event.last?.offset ?? event.finalMatches?.last?.offset,
   });
-  const full = `${title} ${meta} ${printable(task.description)}${quiet ? "" : " " + printable(event.summary || event.last?.excerpt || event.finalMatches?.last?.excerpt || "")}`;
+  const full = `${title} ${task.id} ${meta}${quiet ? "" : " " + printable(event.summary || event.last?.excerpt || event.finalMatches?.last?.excerpt || "")}`;
   if (Buffer.byteLength(full) <= 2048) return full;
   let n = 0,
     out = "";
