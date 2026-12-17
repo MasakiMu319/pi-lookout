@@ -4,6 +4,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Runtime } from "./src/runtime.mjs";
+import { Text } from "@earendil-works/pi-tui";
+import { Notifications, printable } from "./src/notifications.mjs";
 
 const text = Type.String({ minLength: 1, maxLength: 240 });
 const timeoutMs = Type.Optional(
@@ -16,114 +18,55 @@ const result = (data: unknown) => ({
   content: [{ type: "text" as const, text: JSON.stringify(data) }],
   details: data,
 });
-const printable = (v: unknown) =>
-  JSON.stringify(v).replace(
-    /[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g,
-    (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
-  );
-
-function notice(task: any, event: any, quiet: boolean) {
-  const status: Record<string, string> = {
-    exited: "已完成",
-    failed: "失败",
-    stopped: "已停止",
-    expired: "已到期",
-    closed: "已关闭",
-    unknown: "状态未知",
-  };
-  const result = event.type !== "terminal"
-    ? "匹配到新内容"
-    : event.reason === "timeout" ? "已超时" : status[event.state] ?? event.state;
-  const title = `[Lookout] ${task.kind === "watch" ? "文件监听" : "后台任务"}「${printable(task.description).slice(1, -1)}」${result}`;
-  const meta = printable({
-    exitCode: event.exitCode,
-    signal: event.signal,
-    reason: event.reason,
-    logIncomplete: event.logIncomplete,
-    count: event.count ?? event.finalMatches?.count,
-    offset: event.last?.offset ?? event.finalMatches?.last?.offset,
-  });
-  const full = `${title} ${task.id} ${meta}${quiet ? "" : " " + printable(event.summary || event.last?.excerpt || event.finalMatches?.last?.excerpt || "")}`;
-  if (Buffer.byteLength(full) <= 2048) return full;
-  let n = 0,
-    out = "";
-  for (const ch of full) {
-    n += Buffer.byteLength(ch);
-    if (n > 2000) break;
-    out += ch;
-  }
-  return out + " …（截断，详见 lookout_log）";
-}
+const description = Type.String({
+  minLength: 1, maxLength: 240,
+  description: "简短的单行任务名称，不要复制命令或参数。",
+});
 
 export default function lookout(pi: ExtensionAPI) {
   let current: ReturnType<typeof bind> | undefined;
   function bind(ctx: ExtensionContext) {
     const owner = ctx.sessionManager.getSessionId();
-    const pending = new Map<string, { task: any; event: any }>();
-    let nextMatch = 0;
-    const options = { quiet: false };
-    const runtime = new Runtime(ctx.cwd, (task: any, event: any) => {
-      const key = task.id + ":" + (event.type ?? "match");
-      const prior = pending.get(key);
-      if (event.type === "terminal") {
-        const last = pending.get(task.id + ":match");
-        if (last) {
-          event.finalMatches = last.event;
-          pending.delete(task.id + ":match");
-        }
-      }
-      if (prior && event.kind === "match") event.count += prior.event.count;
-      pending.set(key, { task, event });
-      task.notification = "pending";
-    });
-    const timer = setInterval(() => {
-      if (
-        !pending.size ||
-        current?.runtime !== runtime ||
-        ctx.sessionManager.getSessionId() !== owner ||
-        !ctx.isIdle() ||
-        ctx.hasPendingMessages()
-      )
-        return;
+    const notifications = new Notifications();
+    const runtime = new Runtime(ctx.cwd, (task: any, event: any) =>
+      notifications.enqueue(task, event),
+    );
+    function submit(send: (message: Parameters<ExtensionAPI['sendMessage']>[0]) => void) {
+      if (!notifications.pending.size || current?.runtime !== runtime ||
+          ctx.sessionManager.getSessionId() !== owner) return;
       const branch = new Set(ctx.sessionManager.getBranch().map((e) => e.id));
-      for (const [key, { task, event }] of [...pending].sort(
-        (a, b) => Number(!!b[1].event.type) - Number(!!a[1].event.type),
-      )) {
-        if (!task.anchor || !branch.has(task.anchor)) {
-          task.notification = "other_branch";
-          continue;
-        }
-        if (!event.type && Date.now() < nextMatch) continue;
-        pending.delete(key);
-        try {
-          pi.sendMessage(
-            {
-              customType: "lookout-event",
-              display: true,
-              content: notice(task, event, options.quiet),
-            },
-            { triggerTurn: true },
-          );
-          task.notification = "submitted";
-          if (!event.type) nextMatch = Date.now() + 10000;
-        } catch {
-          task.notification = "undelivered";
-        }
-        break;
-      }
+      notifications.submit(branch, send);
+    }
+    const timer = setInterval(() => {
+      if (!notifications.pending.size || !ctx.isIdle() || ctx.hasPendingMessages()) return;
+      submit((message) => pi.sendMessage(message, { triggerTurn: true }));
     }, 200);
     timer.unref();
     return {
       runtime,
       owner,
-      options,
+      notifications,
+      submit,
       dispose() {
         clearInterval(timer);
-        pending.clear();
+        notifications.pending.clear();
         return runtime.close();
       },
     };
   }
+  pi.registerMessageRenderer("lookout-event", (message, { expanded }) => {
+    const details = message.details as { titles?: string[] } | undefined;
+    const content = !expanded && details?.titles ? details.titles.join("\n") : String(message.content);
+    return new Text(content, 0, 0);
+  });
+  pi.on("turn_end", (event, ctx) => {
+    if (!current || current.owner !== ctx.sessionManager.getSessionId() ||
+        event.outcome !== "completed" || !Array.isArray(event.entries)) return;
+    // Pi reuses the next tool-result request if one is already due.
+    const entries = [...event.entries];
+    current.submit((message) => entries.push({ type: "custom_message", ...message }));
+    if (entries.length > event.entries.length) return { entries, continue: true };
+  });
   pi.on("session_start", (_e, ctx) => {
     if (process.platform === "darwin" && ctx.mode === "tui")
       current = bind(ctx);
@@ -144,6 +87,7 @@ export default function lookout(pi: ExtensionAPI) {
   }
   async function launch(
     kind: "run" | "watch",
+    toolCallId: string,
     p: any,
     signal: AbortSignal | undefined,
     ctx: ExtensionContext,
@@ -157,21 +101,21 @@ export default function lookout(pi: ExtensionAPI) {
     const anchor = ctx.sessionManager.getLeafId();
     if (!anchor) throw Error("无法确认发起分支");
     if (signal?.aborted || active(ctx) !== host) throw Error('启动已取消或上下文已变化');
-    return result(await host.runtime.start(kind, p, anchor));
+    return result(await host.runtime.start(kind, p, anchor, toolCallId));
   }
   pi.registerTool({
     name: "lookout_run",
     label: "Lookout Run",
     description:
-      "显式后台执行绝对路径程序及 argv，无默认运行时限。启动成功不是命令成功。",
+      "显式后台执行绝对路径程序及 argv，PATH 仅 /usr/bin:/bin:/usr/sbin:/sbin。无默认时限，启动不代表成功，终态自动通知。",
     parameters: Type.Object({
       program: Type.String({ pattern: "^/" }),
       args: Type.Array(Type.String(), { maxItems: 256 }),
-      description: text,
+      description,
       timeoutMs,
     }),
     async execute(_id, p, s, _u, ctx) {
-      return launch("run", p, s, ctx);
+      return launch("run", _id, p, s, ctx);
     },
   });
   pi.registerTool({
@@ -185,11 +129,11 @@ export default function lookout(pi: ExtensionAPI) {
         minItems: 1,
         maxItems: 16,
       }),
-      description: text,
+      description,
       timeoutMs,
     }),
     async execute(_id, p, s, _u, ctx) {
-      return launch("watch", p, s, ctx);
+      return launch("watch", _id, p, s, ctx);
     },
   });
   pi.registerTool({
@@ -232,10 +176,11 @@ export default function lookout(pi: ExtensionAPI) {
     description: "查看或停止本会话的后台任务",
     handler: async (_args, ctx) => {
       const host = active(ctx);
-      if (["quiet", "verbose"].includes(_args.trim())) {
-        host.options.quiet = _args.trim() === "quiet";
+      const mode = _args.trim();
+      if (["quiet", "normal", "verbose"].includes(mode)) {
+        host.notifications.mode = mode;
         ctx.ui.notify(
-          host.options.quiet ? "自动通知仅发送状态" : "自动通知包含日志摘要",
+          mode === "quiet" ? "自动通知仅发送状态" : mode === "verbose" ? "自动通知包含日志摘要" : "仅观察通知包含匹配摘要",
           "info",
         );
         return;

@@ -133,7 +133,7 @@ export class Runtime {
       fs.closeSync(fd);
     }
   }
-  async start(kind, p, anchor) {
+  async start(kind, p, anchor, toolCallId) {
     if (this.closed || process.platform !== "darwin")
       throw Error("unsupported or closed session");
     if (!["run", "watch"].includes(kind)) throw Error("invalid kind");
@@ -167,6 +167,7 @@ export class Runtime {
         kind,
         description: p.description,
         anchor,
+        toolCallId,
         started: Date.now(),
         state: "starting",
         sizes: { stdout: 0, stderr: 0 },
